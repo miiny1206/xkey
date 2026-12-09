@@ -248,28 +248,28 @@ final class SecureInputStateMachineTests: XCTestCase {
 
     // MARK: - Warning Presentation Policy & Subtitles
 
-    func testShouldPresentWarning_suppressesOnlySameProcessAliveHolderInXKeyIM() {
-        // Same-app leak in XKeyIM: IMKit fallback works silently -> suppress toast.
-        XCTAssertFalse(shouldPresentSecureInputWarning(isXKeyIMFallback: true,
-                                                       holderPID: 1001,
-                                                       frontmostPID: 1001,
-                                                       isHolderAlive: true))
-        // Cross-app live holder in XKeyIM: WindowServer blocks IMKit too -> warn.
+    func testShouldPresentWarning_warnsForAllHoldersIncludingSameAppAndDeadPID() {
+        // Same-app leak in XKeyIM: WindowServer still blocks real physical HID events -> warn.
+        XCTAssertTrue(shouldPresentSecureInputWarning(isXKeyIMFallback: true,
+                                                      holderPID: 1001,
+                                                      frontmostPID: 1001,
+                                                      isHolderAlive: true))
+        // Cross-app live holder in XKeyIM -> warn.
         XCTAssertTrue(shouldPresentSecureInputWarning(isXKeyIMFallback: true,
                                                       holderPID: 2002,
                                                       frontmostPID: 1001,
                                                       isHolderAlive: true))
-        // Dead PID stuck in WindowServer: warn with lock/unlock recovery guidance.
+        // Dead PID stuck in WindowServer -> warn with lock/unlock recovery guidance.
         XCTAssertTrue(shouldPresentSecureInputWarning(isXKeyIMFallback: true,
                                                       holderPID: 27853,
                                                       frontmostPID: 27853,
                                                       isHolderAlive: false))
-        // Unknown holder PID (-1): warn.
+        // Unknown holder PID (-1) -> warn.
         XCTAssertTrue(shouldPresentSecureInputWarning(isXKeyIMFallback: true,
                                                       holderPID: -1,
                                                       frontmostPID: 1001,
                                                       isHolderAlive: true))
-        // Non-IMKit host (XKey.app): always warn even on same-app leak.
+        // Non-IMKit host (XKey.app) -> warn.
         XCTAssertTrue(shouldPresentSecureInputWarning(isXKeyIMFallback: false,
                                                       holderPID: 1001,
                                                       frontmostPID: 1001,

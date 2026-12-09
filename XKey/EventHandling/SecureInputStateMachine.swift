@@ -178,21 +178,15 @@ func shouldBypassIMKitForSecureField(bundleIdentifier: String?,
 
 /// Decide whether the Secure Input warning overlay should be shown.
 ///
-/// Measured on macOS:
-/// - In XKey.app (`CGEventTap` only), any Secure Input holder blinds the tap → always warn.
-/// - In XKeyIM (`IMKit` fallback), macOS still delivers keystrokes to `IMKInputController`
-///   when the frontmost app itself leaked `EnableSecureEventInput()` (same-process holder),
-///   so typing succeeds silently without a warning. When a *different* or *dead* PID holds
-///   `kCGSSessionSecureInputPID`, macOS blocks both `CGEventTap` and third-party `IMKit`
-///   at the WindowServer level → warn the user with recovery steps.
+/// Measured on macOS: when `EnableSecureEventInput()` is active, WindowServer blocks
+/// real physical HID keystrokes from reaching both `CGEventTap` and third-party
+/// `IMKInputController` (even when the frontmost app itself leaked Secure Input),
+/// so both `XKey.app` and `XKeyIM` should always warn the user with recovery steps.
 func shouldPresentSecureInputWarning(isXKeyIMFallback: Bool,
                                      holderPID: pid_t,
                                      frontmostPID: pid_t,
                                      isHolderAlive: Bool) -> Bool {
-    guard isXKeyIMFallback else { return true }
-    if isHolderAlive && holderPID > 0 && frontmostPID > 0 && holderPID == frontmostPID {
-        return false
-    }
+    _ = (isXKeyIMFallback, holderPID, frontmostPID, isHolderAlive)
     return true
 }
 

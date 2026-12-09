@@ -394,38 +394,28 @@ final class SecureInputMonitorTests: XCTestCase {
         XCTAssertEqual(SecureInputWarningStyle.fadeDuration, 0.25)
     }
 
-    func testSuppressesWarningHidesSameAppHolderButShowsCrossAppAndDeadPID() {
+    func testSuppressesWarningHookControlsOverlayPresentationPerObservation() {
         let detector = Detector()
         let presenter = Presenter()
         let transitions = TransitionRecorder()
-        let frontmostPID: pid_t = 1001
         let monitor = SecureInputMonitor(
             detector: detector,
             capabilities: .xkeyIM,
             presenter: presenter,
             ownsPresentation: { true },
-            suppressesWarning: { obs in
-                !shouldPresentSecureInputWarning(
-                    isXKeyIMFallback: true,
-                    holderPID: obs.holderPID,
-                    frontmostPID: frontmostPID,
-                    isHolderAlive: obs.isHolderAlive
-                )
-            },
+            suppressesWarning: { obs in obs.holderPID == 1001 },
             deliverOnMain: { $0() },
             onTransition: { transitions.append($0) }
         )
 
-        // Same-app leak -> suppressed
         detector.observation = SecureInputObservation(isEnabled: true,
-                                                      holderPID: frontmostPID,
-                                                      holderAppName: "Onicode",
+                                                      holderPID: 1001,
+                                                      holderAppName: "SuppressedApp",
                                                       isHolderAlive: true)
         monitor.evaluate()
         monitor.waitForPendingDeliveries()
         XCTAssertEqual(presenter.shownAppNames, [])
 
-        // Dead PID stuck in WindowServer -> shown
         detector.observation = SecureInputObservation(isEnabled: true,
                                                       holderPID: 27853,
                                                       holderAppName: "PID 27853",
@@ -434,10 +424,9 @@ final class SecureInputMonitorTests: XCTestCase {
         monitor.waitForPendingDeliveries()
         XCTAssertEqual(presenter.shownAppNames, ["PID 27853"])
 
-        // Back to same-app leak -> hides previous warning
         detector.observation = SecureInputObservation(isEnabled: true,
-                                                      holderPID: frontmostPID,
-                                                      holderAppName: "Onicode",
+                                                      holderPID: 1001,
+                                                      holderAppName: "SuppressedApp",
                                                       isHolderAlive: true)
         monitor.evaluate()
         monitor.waitForPendingDeliveries()

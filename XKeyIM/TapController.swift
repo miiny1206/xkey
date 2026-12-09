@@ -40,16 +40,6 @@ final class TapController {
             presenter: SecureInputOverlay.shared,
             ownsPresentation: { [weak self] in self?.activation.isActive == true },
             presentationEnabled: { SharedSettings.shared.vietnameseEnabled },
-            // Same-app Secure Input leaks are handled silently by IMKit fallback;
-            // cross-app or dead-PID holders are blocked by WindowServer and still warn.
-            suppressesWarning: { observation in
-                !shouldPresentSecureInputWarning(
-                    isXKeyIMFallback: true,
-                    holderPID: observation.holderPID,
-                    frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
-                    isHolderAlive: observation.isHolderAlive
-                )
-            },
             onTransition: { transition in
                 switch transition {
                 case .becameActive(let observation), .holderChanged(let observation):
