@@ -30,12 +30,17 @@ final class TapController {
     private var handler: KeyboardEventHandler?
     private var activation = IMEActivation()
     private var secureInputTimer: Timer?
+    private var fallbackState = SecureInputFallbackStateMachine()
+    private(set) var activeSecureInputHolderName: String?
+    private var activeCompositionCheck: (() -> Bool)?
     private lazy var secureInputRuntime = SecureInputHostRuntime(
         monitor: SecureInputMonitor(
             detector: SystemSecureInputDetector(),
             capabilities: .xkeyIM,
             presenter: SecureInputOverlay.shared,
-            ownsPresentation: { [weak self] in self?.activation.isActive == true },
+            // XKeyIM automatically falls back to IMKit while Secure Input blinds
+            // CGEventTap, so Secure Input no longer blocks typing here.
+            ownsPresentation: { false },
             presentationEnabled: { SharedSettings.shared.vietnameseEnabled },
             onTransition: { transition in
                 switch transition {
@@ -88,6 +93,21 @@ final class TapController {
     /// True while the tap owns the keyboard. Read by XKeyIMController on every
     /// keystroke, so it must stay a plain stored-property read.
     private(set) var isArmed = false
+
+    /// True while the armed tap is temporarily suspended so IMKit can keep typing
+    /// Vietnamese despite macOS Secure Event Input blinding CGEventTap.
+    var isInSecureInputFallback: Bool {
+        fallbackState.isInFallback
+    }
+
+    /// True while CGEventTap is actively owning keystrokes (armed and not in IMKit fallback).
+    var isTapHandlingInput: Bool {
+        isArmed && !fallbackState.isInFallback
+    }
+
+    func setActiveCompositionCheck(_ check: (() -> Bool)?) {
+        activeCompositionCheck = check
+    }
 
     private enum HandoffState {
         case idle
@@ -244,7 +264,7 @@ final class TapController {
     }
 
     private func refreshAppContext(bundleIdentifier: String?) {
-        guard !isArmed else { return }
+        guard !isTapHandlingInput else { return }
         let frontApp = NSWorkspace.shared.frontmostApplication
         let resolvedBundleIdentifier = bundleIdentifier ?? frontApp?.bundleIdentifier
         guard resolvingBundleIdentifier != resolvedBundleIdentifier else { return }
@@ -264,7 +284,7 @@ final class TapController {
 
             DispatchQueue.main.async {
                 guard let self else { return }
-                guard !self.isArmed, generation == self.appContextGeneration else { return }
+                guard !self.isTapHandlingInput, generation == self.appContextGeneration else { return }
                 let resolvedTitle = focusedInfo.windowTitle
                     ?? Self.windowTitle(for: resolvedBundleIdentifier)
                 let matchingInfo: AppBehaviorDetector.FocusedElementInfo
@@ -290,7 +310,8 @@ final class TapController {
                     overlayName: Self.overlayName(for: resolvedBundleIdentifier),
                     resolvedInputMethodPolicy: rules.inputMethodPolicy,
                     resolvedTargetInputSourceId: rules.targetInputSourceId,
-                    hasResolvedWindowTitleRules: true
+                    hasResolvedWindowTitleRules: true,
+                    isSecureField: matchingInfo.isSecureField
                 )
                 self.lastAppContext = context
                 self.lastAppContextRefreshAt = ProcessInfo.processInfo.systemUptime
@@ -329,6 +350,82 @@ final class TapController {
     @discardableResult
     func evaluateSecureInput() -> Bool {
         secureInputRuntime.evaluateMarkedTextInput()
+    }
+
+    /// Evaluate Secure Input at the entry of an IMKit keystroke. Enters IMKit fallback
+    /// immediately if Secure Input is active while the tap is armed, but never exits
+    /// fallback mid-keystroke so a key that bypassed the suspended tap is never dropped.
+    @discardableResult
+    func evaluateSecureInputForIMKit(hasActiveComposition: Bool) -> Bool {
+        let evaluation = secureInputRuntime.monitor.evaluate()
+        let isActive = evaluation.isActive
+        let holderName = isActive ? evaluation.observation.holderAppName : nil
+        let action = fallbackState.evaluate(isTapArmed: isArmed,
+                                            secureInputActive: isActive,
+                                            hasActiveComposition: hasActiveComposition,
+                                            allowExit: false)
+        applyFallbackAction(action, holderAppName: holderName)
+        if action == .enterFallback {
+            updateSecureInputTimer()
+        }
+        return isActive
+    }
+
+    /// Called after IMKit finishes handling a keystroke: exits Secure Input fallback and
+    /// resumes the CGEventTap once Secure Input has cleared and no composition remains.
+    func finishIMKitKeystroke(secureInputEnabled: Bool, hasActiveComposition: Bool) {
+        guard isInSecureInputFallback, !secureInputEnabled, !hasActiveComposition else { return }
+        let action = fallbackState.evaluate(isTapArmed: isArmed,
+                                            secureInputActive: false,
+                                            hasActiveComposition: false,
+                                            allowExit: true)
+        applyFallbackAction(action, holderAppName: nil)
+        if action == .exitFallback {
+            updateSecureInputTimer()
+        }
+    }
+
+    /// Reconcile fallback state when idle (poll timer, commitComposition, deactivateServer,
+    /// startArmedTap). Safe to both enter and exit fallback depending on live Secure Input
+    /// and whether IMKit has an in-progress composition.
+    func reconcileFallbackWhenIdle() {
+        let evaluation = secureInputRuntime.monitor.evaluate()
+        let isActive = evaluation.isActive
+        let holderName = isActive ? evaluation.observation.holderAppName : nil
+        let hasComposition = activeCompositionCheck?() ?? false
+        let action = fallbackState.evaluate(isTapArmed: isArmed,
+                                            secureInputActive: isActive,
+                                            hasActiveComposition: hasComposition,
+                                            allowExit: true)
+        applyFallbackAction(action, holderAppName: holderName)
+        if action != .none {
+            updateSecureInputTimer()
+        }
+    }
+
+    private func applyFallbackAction(_ action: SecureInputFallbackAction, holderAppName: String?) {
+        switch action {
+        case .enterFallback:
+            manager?.suspend()
+            handler?.reset()
+            channelDidChange = true
+            activeSecureInputHolderName = holderAppName
+            IMKitDebugger.shared.log(
+                "Secure Input active (\(holderAppName ?? "Unknown")) — falling back to IMKit",
+                category: "TAP"
+            )
+        case .exitFallback:
+            handler?.reset()
+            manager?.resume()
+            channelDidChange = true
+            activeSecureInputHolderName = nil
+            IMKitDebugger.shared.log(
+                "Secure Input released — resuming CGEventTap",
+                category: "TAP"
+            )
+        case .none:
+            activeSecureInputHolderName = fallbackState.isInFallback ? holderAppName : nil
+        }
     }
 
     // MARK: - Arming
@@ -593,6 +690,13 @@ final class TapController {
             self.lastAppContext = context
             self.lastAppContextRefreshAt = ProcessInfo.processInfo.systemUptime
             self.applyAppPolicy(context, to: handler)
+            if self.resolvingBundleIdentifier == context.bundleIdentifier,
+               !self.appContextCallbacks.isEmpty {
+                self.resolvingBundleIdentifier = nil
+                let callbacks = self.appContextCallbacks
+                self.appContextCallbacks.removeAll()
+                callbacks.forEach { $0(context) }
+            }
         }
         source.start()
         tapEventSource = source
@@ -642,6 +746,7 @@ final class TapController {
         }
 
         IMKitDebugger.shared.log("Tap ARMED (pid \(getpid()))", category: "TAP")
+        reconcileFallbackWhenIdle()
     }
 
     private func applyAppPolicy(_ context: AppContext, to handler: KeyboardEventHandler) {
@@ -675,6 +780,8 @@ final class TapController {
     private func disarm() {
         cancelActiveHandoffRequest()
         handoffState = .idle
+        fallbackState.reset()
+        activeSecureInputHolderName = nil
         guard isArmed else { return }
         manager?.suspend()
         handler?.releaseOwnership(afterPendingInjection: { [self] in
@@ -700,10 +807,16 @@ final class TapController {
     }
 
     private func updateSecureInputMonitoring() {
-        let shouldPoll = activation.isActive && SharedSettings.shared.vietnameseEnabled
+        updateSecureInputTimer()
+        reconcileFallbackWhenIdle()
+    }
+
+    private func updateSecureInputTimer() {
+        let shouldPoll = activation.isActive
+            && (SharedSettings.shared.vietnameseEnabled || isInSecureInputFallback)
         if shouldPoll && secureInputTimer == nil {
             let timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-                self?.secureInputRuntime.evaluatePhysicalInput()
+                self?.reconcileFallbackWhenIdle()
             }
             timer.tolerance = 1
             secureInputTimer = timer
@@ -711,7 +824,6 @@ final class TapController {
             secureInputTimer?.invalidate()
             secureInputTimer = nil
         }
-        secureInputRuntime.evaluatePhysicalInput()
     }
 
     /// Called from applicationWillTerminate: the flag must not outlive the process,
@@ -720,6 +832,9 @@ final class TapController {
     func shutdown() {
         cancelActiveHandoffRequest()
         handoffState = .idle
+        fallbackState.reset()
+        activeSecureInputHolderName = nil
+        activeCompositionCheck = nil
         manager?.stop()
         let release = { [self] in
             isArmed = false

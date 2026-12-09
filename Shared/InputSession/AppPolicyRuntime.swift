@@ -11,6 +11,8 @@ struct AppContext: Equatable {
     /// title, click or detection pass). Smart Switch restores an app's language when the
     /// user enters it; re-running it on every refinement would undo a change made in place.
     let appliesSmartSwitch: Bool
+    /// True when the focused AX element explicitly identifies itself as a secure / password field.
+    let isSecureField: Bool
 
     init(bundleIdentifier: String?,
          windowTitle: String?,
@@ -18,7 +20,8 @@ struct AppContext: Equatable {
          resolvedInputMethodPolicy: InputMethodPolicy? = nil,
          resolvedTargetInputSourceId: String? = nil,
          hasResolvedWindowTitleRules: Bool = false,
-         appliesSmartSwitch: Bool = true) {
+         appliesSmartSwitch: Bool = true,
+         isSecureField: Bool = false) {
         self.bundleIdentifier = bundleIdentifier
         self.windowTitle = windowTitle
         self.overlayName = overlayName
@@ -26,6 +29,7 @@ struct AppContext: Equatable {
         self.resolvedTargetInputSourceId = resolvedTargetInputSourceId
         self.hasResolvedWindowTitleRules = hasResolvedWindowTitleRules
         self.appliesSmartSwitch = appliesSmartSwitch
+        self.isSecureField = isSecureField
     }
 }
 

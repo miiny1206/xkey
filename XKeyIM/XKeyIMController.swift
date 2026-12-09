@@ -119,14 +119,16 @@ class XKeyIMController: IMKInputController {
         return nil
     }
 
-    private func applySettings() {
+    private func applySettings(syncTap: Bool = true) {
         let preferences = runtimePreferences()
         session.engine.smartSwitchManager.loadFromPlist()
         AppBehaviorDetector.shared.windowTitleRulesEnabled = preferences.windowTitleRulesEnabled
         AppBehaviorDetector.shared.loadCustomRules()
         refreshDictionary(for: preferences.engineSettings)
         session.apply(preferences)
-        TapController.shared.applyVietnameseEnabled(preferences.vietnameseEnabled)
+        if syncTap {
+            TapController.shared.applyVietnameseEnabled(preferences.vietnameseEnabled)
+        }
     }
 
     private func refreshDictionary(for settings: VNEngine.EngineSettings) {
@@ -207,6 +209,14 @@ class XKeyIMController: IMKInputController {
         return decision
     }
 
+    private var hasActiveIMKitWork: Bool {
+        transport.hasComposition || !pendingContextEvents.isEmpty
+    }
+
+    private static func isSyntheticXKeyEvent(_ event: NSEvent) -> Bool {
+        event.cgEvent?.getIntegerValueField(.eventSourceUserData) == kXKeyEventMarker
+    }
+
     private func isSecureTextField(_ client: IMKTextInput) -> Bool {
         client.bundleIdentifier() == "com.apple.SecurityAgent"
     }
@@ -221,18 +231,35 @@ class XKeyIMController: IMKInputController {
               let inputEvent = transport.inputEvent(from: event)
         else { return false }
 
+        if Self.isSyntheticXKeyEvent(event) { return false }
+
         let textClient = IMKTextInputClient(client)
+        // Before the armed return: Secure Input blinds the tap but not IMKit. If an
+        // armed tap is blinded by Secure Input (e.g. leaked by a background Electron
+        // app), suspend the tap and fall through to IMKit so typing keeps working.
+        let secureInputEnabled = TapController.shared.evaluateSecureInputForIMKit(
+            hasActiveComposition: hasActiveIMKitWork
+        )
         if TapController.shared.consumeChannelChange() {
             transport.commitComposition(to: textClient)
             session.reset()
             transport.resetComposition(in: nil)
+            if !TapController.shared.isTapHandlingInput {
+                applySettings(syncTap: false)
+            }
         }
-        // Before the armed return: Secure Input blinds the tap but not IMKit, so this is
-        // the armed mode's only per-keystroke signal. Off, it costs the monitor's fast path.
-        let secureInputEnabled = TapController.shared.evaluateSecureInput()
-        if TapController.shared.isArmed { return false }
+        if TapController.shared.isTapHandlingInput { return false }
         if TapController.shared.blocksIMKitProcessingForHandoff { return false }
-        if secureInputEnabled || isPassthroughClient(textClient.bundleIdentifier() ?? "") {
+        defer {
+            TapController.shared.finishIMKitKeystroke(
+                secureInputEnabled: secureInputEnabled,
+                hasActiveComposition: hasActiveIMKitWork
+            )
+        }
+        if shouldBypassIMKitForSecureField(bundleIdentifier: textClient.bundleIdentifier(),
+                                           isSecureField: false,
+                                           isSyntheticXKeyEvent: false)
+            || isPassthroughClient(textClient.bundleIdentifier() ?? "") {
             transport.commitComposition(to: textClient)
             session.reset()
             transport.resetComposition(in: nil)
@@ -258,9 +285,7 @@ class XKeyIMController: IMKInputController {
                 guard let self else { return }
                 self.pendingContextEvents.drain(
                     process: { [weak self] event, client, command in
-                        // Drained later, so Secure Input may have changed since handle().
                         self?.processInputEvent(event,
-                                                secureInputEnabled: TapController.shared.evaluateSecureInput(),
                                                 client: client,
                                                 context: context,
                                                 matchedHostCommand: command) ?? false
@@ -269,6 +294,9 @@ class XKeyIMController: IMKInputController {
                         self?.transport.replayRaw(event, to: client)
                     }
                 )
+                if !self.hasActiveIMKitWork {
+                    TapController.shared.reconcileFallbackWhenIdle()
+                }
             }
         ) else {
             return pendingContextEvents.append(event: inputEvent,
@@ -276,20 +304,20 @@ class XKeyIMController: IMKInputController {
                                                command: matchedHostCommand)
         }
         return processInputEvent(inputEvent,
-                                 secureInputEnabled: false,
                                  client: textClient,
                                  context: context,
                                  matchedHostCommand: matchedHostCommand)
     }
 
     private func processInputEvent(_ inputEvent: InputEvent,
-                                   secureInputEnabled: Bool,
                                    client textClient: IMKitTextClient,
                                    context: AppContext,
                                    matchedHostCommand: HostCommand?) -> Bool {
         let appPolicyDecision = applyAppPolicy(context: context)
 
-        if secureInputEnabled
+        if shouldBypassIMKitForSecureField(bundleIdentifier: textClient.bundleIdentifier(),
+                                           isSecureField: context.isSecureField,
+                                           isSyntheticXKeyEvent: false)
             || appPolicyDecision == .disableTransformation
             || isPassthroughClient(textClient.bundleIdentifier() ?? "") {
             transport.commitComposition(to: textClient)
@@ -360,6 +388,9 @@ class XKeyIMController: IMKInputController {
     override func commitComposition(_ sender: Any!) {
         guard let client = sender as? IMKTextInput else { return }
         transport.commitComposition(to: IMKTextInputClient(client))
+        if !hasActiveIMKitWork {
+            TapController.shared.reconcileFallbackWhenIdle()
+        }
     }
 
     override func cancelComposition() {
@@ -369,6 +400,9 @@ class XKeyIMController: IMKInputController {
 
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
+        TapController.shared.setActiveCompositionCheck { [weak self] in
+            self?.hasActiveIMKitWork ?? false
+        }
         TapController.shared.imeDidActivate(isSelected: Self.isXKeyIMSelectedInputSource())
         reloadSettings()
         _ = session.handle(InputEvent(kind: .focusChanged,
@@ -425,6 +459,7 @@ class XKeyIMController: IMKInputController {
         }
         session.reset()
         transport.resetComposition(in: nil)
+        TapController.shared.reconcileFallbackWhenIdle()
         TapController.shared.imeDidDeactivate(stillSelected: Self.isXKeyIMSelectedInputSource())
         super.deactivateServer(sender)
         NSLog("XKeyIMController: Deactivated")
@@ -490,10 +525,19 @@ class XKeyIMController: IMKInputController {
             permission.canListen ? nil : "Input Monitoring",
             permission.canPost ? nil : "Accessibility"
         ].compactMap { $0 }
+        let statusTitle: String
+        if !permission.isGranted {
+            statusTitle = "Chế độ gõ: gạch chân (thiếu \(missingPermissions.joined(separator: ", ")))"
+        } else if TapController.shared.isInSecureInputFallback {
+            let holder = TapController.shared.activeSecureInputHolderName ?? "Secure Input"
+            statusTitle = "Chế độ gõ: gạch chân (dự phòng Secure Input: \(holder))"
+        } else if TapController.shared.isArmed {
+            statusTitle = "Chế độ gõ: phím thật"
+        } else {
+            statusTitle = "Chế độ gõ: gạch chân"
+        }
         let status = NSMenuItem(
-            title: permission.isGranted
-                ? (TapController.shared.isArmed ? "Chế độ gõ: phím thật" : "Chế độ gõ: gạch chân")
-                : "Chế độ gõ: gạch chân (thiếu \(missingPermissions.joined(separator: ", ")))",
+            title: statusTitle,
             action: nil,
             keyEquivalent: ""
         )

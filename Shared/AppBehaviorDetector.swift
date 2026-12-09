@@ -1729,6 +1729,11 @@ class AppBehaviorDetector {
         var isEditableTextInput: Bool {
             return isTextInput && hasCaret
         }
+
+        /// True when the focused AX element explicitly identifies itself as a password / secure field.
+        var isSecureField: Bool {
+            return role == "AXSecureTextField" || subrole == "AXSecureTextField"
+        }
         
         /// Create from AXUIElement by querying all needed attributes once
         /// OPTIMIZED: textValue, windowTitle, domIdentifier and domClasses are

@@ -1490,7 +1490,8 @@ final class TapEventSource {
             resolvedInputMethodPolicy: overlayName == nil ? resolvedRules?.inputMethodPolicy : nil,
             resolvedTargetInputSourceId: overlayName == nil ? resolvedRules?.targetInputSourceId : nil,
             hasResolvedWindowTitleRules: overlayName == nil && snapshot != nil,
-            appliesSmartSwitch: appliesSmartSwitch
+            appliesSmartSwitch: appliesSmartSwitch,
+            isSecureField: snapshot?.focusedInfo.isSecureField ?? false
         ))
     }
 }

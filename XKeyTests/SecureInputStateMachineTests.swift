@@ -111,4 +111,138 @@ final class SecureInputStateMachineTests: XCTestCase {
             [.logReleased]
         )
     }
+
+    // MARK: - SecureInputFallbackStateMachine
+
+    func testFallback_entersWhenArmedAndSecureInputActivates() {
+        var machine = SecureInputFallbackStateMachine()
+
+        XCTAssertEqual(
+            machine.evaluate(isTapArmed: true,
+                             secureInputActive: false,
+                             hasActiveComposition: false),
+            .none
+        )
+        XCTAssertFalse(machine.isInFallback)
+
+        XCTAssertEqual(
+            machine.evaluate(isTapArmed: true,
+                             secureInputActive: true,
+                             hasActiveComposition: false,
+                             allowExit: false),
+            .enterFallback
+        )
+        XCTAssertTrue(machine.isInFallback)
+
+        // Repeated evaluation while Secure Input stays active is idempotent.
+        XCTAssertEqual(
+            machine.evaluate(isTapArmed: true,
+                             secureInputActive: true,
+                             hasActiveComposition: true),
+            .none
+        )
+        XCTAssertTrue(machine.isInFallback)
+    }
+
+    func testFallback_neverExitsMidWordWhileCompositionIsActive() {
+        var machine = SecureInputFallbackStateMachine()
+        _ = machine.evaluate(isTapArmed: true,
+                             secureInputActive: true,
+                             hasActiveComposition: false)
+        XCTAssertTrue(machine.isInFallback)
+
+        // Secure Input turned off mid-word while IMKit still holds marked text.
+        XCTAssertEqual(
+            machine.evaluate(isTapArmed: true,
+                             secureInputActive: false,
+                             hasActiveComposition: true,
+                             allowExit: true),
+            .none
+        )
+        XCTAssertTrue(machine.isInFallback)
+
+        // Once the word commits, fallback exits cleanly and resumes CGEventTap.
+        XCTAssertEqual(
+            machine.evaluate(isTapArmed: true,
+                             secureInputActive: false,
+                             hasActiveComposition: false,
+                             allowExit: true),
+            .exitFallback
+        )
+        XCTAssertFalse(machine.isInFallback)
+    }
+
+    func testFallback_doesNotExitBeforeHandlingKeystrokeMissedBySuspendedTap() {
+        var machine = SecureInputFallbackStateMachine()
+        _ = machine.evaluate(isTapArmed: true,
+                             secureInputActive: true,
+                             hasActiveComposition: false)
+
+        // Secure Input cleared just before this keystroke reached IMKit (tap was suspended).
+        // Entry evaluation passes allowExit: false so IMKit handles this key first.
+        XCTAssertEqual(
+            machine.evaluate(isTapArmed: true,
+                             secureInputActive: false,
+                             hasActiveComposition: false,
+                             allowExit: false),
+            .none
+        )
+        XCTAssertTrue(machine.isInFallback)
+
+        // After the keystroke completes with no composition, exit is permitted.
+        XCTAssertEqual(
+            machine.evaluate(isTapArmed: true,
+                             secureInputActive: false,
+                             hasActiveComposition: false,
+                             allowExit: true),
+            .exitFallback
+        )
+        XCTAssertFalse(machine.isInFallback)
+    }
+
+    func testFallback_unarmedTapNeverEntersOrExitsFallback() {
+        var machine = SecureInputFallbackStateMachine()
+
+        XCTAssertEqual(
+            machine.evaluate(isTapArmed: false,
+                             secureInputActive: true,
+                             hasActiveComposition: false),
+            .none
+        )
+        XCTAssertFalse(machine.isInFallback)
+    }
+
+    func testFallback_disarmingClearsFallbackState() {
+        var machine = SecureInputFallbackStateMachine()
+        _ = machine.evaluate(isTapArmed: true,
+                             secureInputActive: true,
+                             hasActiveComposition: false)
+        XCTAssertTrue(machine.isInFallback)
+
+        XCTAssertEqual(
+            machine.evaluate(isTapArmed: false,
+                             secureInputActive: true,
+                             hasActiveComposition: false),
+            .none
+        )
+        XCTAssertFalse(machine.isInFallback)
+    }
+
+    func testShouldBypassIMKitForSecureField_blocksRealSecureFieldsAndSyntheticEvents() {
+        XCTAssertTrue(shouldBypassIMKitForSecureField(bundleIdentifier: "com.apple.SecurityAgent",
+                                                      isSecureField: false,
+                                                      isSyntheticXKeyEvent: false))
+        XCTAssertTrue(shouldBypassIMKitForSecureField(bundleIdentifier: "com.google.Chrome",
+                                                      isSecureField: true,
+                                                      isSyntheticXKeyEvent: false))
+        XCTAssertTrue(shouldBypassIMKitForSecureField(bundleIdentifier: "com.apple.TextEdit",
+                                                      isSecureField: false,
+                                                      isSyntheticXKeyEvent: true))
+        XCTAssertFalse(shouldBypassIMKitForSecureField(bundleIdentifier: "com.onicode.desktop",
+                                                       isSecureField: false,
+                                                       isSyntheticXKeyEvent: false))
+        XCTAssertFalse(shouldBypassIMKitForSecureField(bundleIdentifier: nil,
+                                                       isSecureField: false,
+                                                       isSyntheticXKeyEvent: false))
+    }
 }

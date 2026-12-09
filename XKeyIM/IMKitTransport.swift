@@ -45,6 +45,8 @@ final class PendingIMKitEventQueue {
 
     private var entries: [Entry] = []
 
+    var isEmpty: Bool { entries.isEmpty }
+
     @discardableResult
     func append(event: InputEvent,
                 client: IMKitTextClient,

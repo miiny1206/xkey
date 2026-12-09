@@ -98,3 +98,80 @@ func secureInputActions(from old: SecureInputState,
 
     return actions
 }
+
+/// Transition emitted when XKeyIM switches between its armed CGEventTap and IMKit
+/// fallback while macOS Secure Event Input blinds the tap.
+enum SecureInputFallbackAction: Equatable, Sendable {
+    case none
+    case enterFallback
+    case exitFallback
+}
+
+/// Pure state machine governing automatic CGEventTap ↔ IMKit fallback in XKeyIM.
+///
+/// While Secure Input is held (commonly leaked by background Electron/Chromium apps
+/// or password managers), macOS blinds CGEventTap system-wide but continues delivering
+/// normal text-field keystrokes to IMKit. Suspending the tap on entry guarantees the
+/// two channels never race or double-process a keystroke if Secure Input flickers off;
+/// keeping fallback active until any in-progress IMKit composition commits avoids
+/// splitting a word across channels.
+struct SecureInputFallbackStateMachine: Equatable, Sendable {
+    private(set) var isInFallback: Bool = false
+
+    /// Evaluate whether the armed CGEventTap should suspend into IMKit fallback or
+    /// resume from it.
+    /// - Parameters:
+    ///   - isTapArmed: Whether XKeyIM currently owns the CGEventTap.
+    ///   - secureInputActive: Current result of `IsSecureEventInputEnabled()`.
+    ///   - hasActiveComposition: True while IMKit has uncommitted marked text or queued
+    ///     events waiting on async context resolution.
+    ///   - allowExit: Pass `false` at the *start* of an IMKit keystroke handler so a
+    ///     keystroke that already bypassed the suspended tap is never dropped on the
+    ///     floor; pass `true` after finishing a keystroke, on idle polls, or on commit/
+    ///     deactivation.
+    mutating func evaluate(isTapArmed: Bool,
+                           secureInputActive: Bool,
+                           hasActiveComposition: Bool,
+                           allowExit: Bool = true) -> SecureInputFallbackAction {
+        guard isTapArmed else {
+            isInFallback = false
+            return .none
+        }
+
+        if !isInFallback {
+            guard secureInputActive else { return .none }
+            isInFallback = true
+            return .enterFallback
+        }
+
+        guard allowExit, !secureInputActive, !hasActiveComposition else {
+            return .none
+        }
+        isInFallback = false
+        return .exitFallback
+    }
+
+    mutating func reset() {
+        isInFallback = false
+    }
+}
+
+/// Pure guard deciding whether an IMKit keystroke must bypass Vietnamese transformation
+/// for a real password / secure text input or an already-injected XKey synthetic event.
+///
+/// Note: AppKit (`NSSecureTextField`), Chromium/Electron (`TEXT_INPUT_TYPE_PASSWORD`),
+/// WebKit, and Gecko already suppress `NSTextInputContext` / restrict to ASCII-capable
+/// sources in real password fields, so those keystrokes never reach `IMKInputController`.
+/// Checking `com.apple.SecurityAgent` and `AXSecureTextField` adds defense-in-depth for
+/// custom password controls while letting leaked system-wide Secure Input keep typing.
+func shouldBypassIMKitForSecureField(bundleIdentifier: String?,
+                                      isSecureField: Bool,
+                                      isSyntheticXKeyEvent: Bool) -> Bool {
+    if isSyntheticXKeyEvent {
+        return true
+    }
+    if bundleIdentifier == "com.apple.SecurityAgent" {
+        return true
+    }
+    return isSecureField
+}
