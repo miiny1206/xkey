@@ -311,7 +311,7 @@ def generate_appcast_xml(repo: str, token: Optional[str] = None) -> str:
 
 def main():
     # Get repository from environment or argument
-    repo = os.getenv('GITHUB_REPOSITORY', 'xmannv/xkey')
+    repo = os.getenv('GITHUB_REPOSITORY', 'miiny1206/xkey')
     token = os.getenv('GITHUB_TOKEN')
     
     # Generate appcast XML

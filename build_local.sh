@@ -8,6 +8,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
+# Optional gitignored local overrides (e.g. CODESIGN_IDENTITY=<SHA-1>)
+if [ -f ".env.local" ]; then
+    # shellcheck disable=SC1091
+    source ".env.local"
+fi
+
 # Auto-detect signing identity (override with CODESIGN_IDENTITY env var)
 if [ -z "${CODESIGN_IDENTITY:-}" ]; then
     CODESIGN_IDENTITY=$(security find-identity -v -p codesigning | awk '/Apple Development:/ {print $2; exit}')
@@ -24,7 +30,7 @@ if [ "$CODESIGN_IDENTITY" != "-" ]; then
         /SHA-1 hash:/ { match_cert = (tolower($NF) == tolower(sha)) }
         match_cert && /-----BEGIN CERTIFICATE-----/ { in_cert = 1 }
         in_cert { print }
-        in_cert && /-----END CERTIFICATE-----/ { exit }
+        in_cert && /-----END CERTIFICATE-----/ { in_cert = 0; match_cert = 0 }
     ' | openssl x509 -noout -subject 2>/dev/null | sed -nE 's/.*OU=([A-Z0-9]+).*/\1/p')
 fi
 
@@ -115,6 +121,28 @@ if [ "${INSTALL:-true}" = "true" ]; then
         cp "$OLD_PLIST" "$NEW_PLIST"
         echo "Migrated existing settings to $NEW_PLIST"
     fi
+
+    # Clean local Release copies so LaunchServices/Spotlight only sees /Applications/XKey.app
+    rm -rf Release/XKey.app Release/XKeyIM.app
+
+    # Refresh LaunchServices registration so open -a always launches /Applications/XKey.app
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/XKey.app"
+
+    # Register & enable XKeyIM input source
+    swift -e '
+import Carbon
+import Foundation
+let url = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Input Methods/XKeyIM.app") as CFURL
+TISRegisterInputSource(url)
+if let list = TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource] {
+    for src in list {
+        if let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceID),
+           (Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String) == "com.codetay.inputmethod.XKey" {
+            TISEnableInputSource(src)
+        }
+    }
+}
+' >/dev/null 2>&1 || true
 
     open -a /Applications/XKey.app
     echo "Done! Select 'XKey' in macOS Keyboard Input Sources to use automatic Secure Input IMKit fallback."

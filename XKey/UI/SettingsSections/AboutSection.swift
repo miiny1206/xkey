@@ -71,7 +71,7 @@ struct AboutSection: View {
                 // GitHub Links
                 HStack(spacing: 20) {
                     Button(action: {
-                        if let url = URL(string: "https://github.com/xmannv/xkey") {
+                        if let url = URL(string: "https://github.com/miiny1206/xkey") {
                             NSWorkspace.shared.open(url)
                         }
                     }) {
@@ -88,7 +88,7 @@ struct AboutSection: View {
                     .controlSize(.small)
                     
                     Button(action: {
-                        if let url = URL(string: "https://github.com/xmannv/xkey/issues/new/choose") {
+                        if let url = URL(string: "https://github.com/miiny1206/xkey/issues/new/choose") {
                             NSWorkspace.shared.open(url)
                         }
                     }) {

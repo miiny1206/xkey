@@ -37,7 +37,7 @@ XKEYIM_BUNDLE_ID="com.codetay.inputmethod.XKey"
 APP_NAME="XKey"
 DMG_NAME="XKey.dmg"
 DMG_VOLUME_NAME="XKey"
-REPO_URL="https://github.com/xmannv/xkey"
+REPO_URL="https://github.com/miiny1206/xkey"
 SPARKLE_BIN="/tmp/Sparkle-2.9.0/bin"
 
 # Read version from Version.xcconfig (centralized version management)
