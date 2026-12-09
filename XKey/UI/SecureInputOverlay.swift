@@ -17,10 +17,22 @@ final class SecureInputOverlay: SecureInputPresenting {
     private init() {}
 
     func show(appName: String) {
+        show(subtitle: String(localized: "\(appName) đang chặn XKey xử lý Tiếng Việt"))
+    }
+
+    func show(observation: SecureInputObservation) {
+        show(subtitle: secureInputWarningSubtitle(
+            appName: observation.holderAppName,
+            holderPID: observation.holderPID,
+            isHolderAlive: observation.isHolderAlive
+        ))
+    }
+
+    private func show(subtitle: String) {
         overlay.show(
             content: AnyView(OverlayWarningView(
                 title: String(localized: "Secure Input đang bật"),
-                subtitle: String(localized: "\(appName) đang chặn XKey xử lý Tiếng Việt")
+                subtitle: subtitle
             )),
             position: .bottomCenter,
             autoHideAfter: 5

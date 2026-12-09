@@ -2,7 +2,14 @@
 
 protocol SecureInputPresenting: AnyObject {
     func show(appName: String)
+    func show(observation: SecureInputObservation)
     func hide()
+}
+
+extension SecureInputPresenting {
+    func show(observation: SecureInputObservation) {
+        show(appName: observation.holderAppName)
+    }
 }
 
 struct SecureInputEvaluation: Equatable, Sendable {
@@ -16,7 +23,7 @@ struct SecureInputEvaluation: Equatable, Sendable {
 
 final class SecureInputMonitor: @unchecked Sendable {
     private enum PresentationAction: Sendable {
-        case show(String)
+        case show(SecureInputObservation)
         case hide
     }
 
@@ -30,6 +37,7 @@ final class SecureInputMonitor: @unchecked Sendable {
     private let presenter: SecureInputPresenting
     private let ownsPresentation: () -> Bool
     private let presentationEnabled: () -> Bool
+    private let suppressesWarning: (SecureInputObservation) -> Bool
     private let deliverOnMain: (@escaping @Sendable () -> Void) -> Void
     private let onTransition: (SecureInputTransition) -> Void
     private let stateQueue = DispatchQueue(label: "com.codetay.XKey.secure-input.state")
@@ -57,6 +65,7 @@ final class SecureInputMonitor: @unchecked Sendable {
         presenter: SecureInputPresenting,
         ownsPresentation: @escaping () -> Bool,
         presentationEnabled: @escaping () -> Bool = { true },
+        suppressesWarning: @escaping (SecureInputObservation) -> Bool = { _ in false },
         deliverOnMain: ((@escaping @Sendable () -> Void) -> Void)? = nil,
         onTransition: @escaping (SecureInputTransition) -> Void
     ) {
@@ -66,6 +75,7 @@ final class SecureInputMonitor: @unchecked Sendable {
         self.presenter = presenter
         self.ownsPresentation = ownsPresentation
         self.presentationEnabled = presentationEnabled
+        self.suppressesWarning = suppressesWarning
         self.deliverOnMain = deliverOnMain ?? SecureInputMonitor.mainDelivery
         self.onTransition = onTransition
         currentObservation = .inactive
@@ -172,6 +182,7 @@ final class SecureInputMonitor: @unchecked Sendable {
                     let eligible = self.capabilities.supports(.secureInputFeedback)
                         && self.ownsPresentation()
                         && self.presentationEnabled()
+                        && !self.suppressesWarning(observation)
                     if let decision = self.presentationDecision(
                         observation: observation,
                         observationGeneration: observationGeneration,
@@ -252,14 +263,14 @@ final class SecureInputMonitor: @unchecked Sendable {
 
             guard remind || deliveredPresentation != desired else { return nil }
             deliveredPresentation = desired
-            return .show(desired.holderAppName)
+            return .show(desired)
         }
     }
 
     private func perform(_ action: PresentationAction) {
         switch action {
-        case .show(let appName):
-            presenter.show(appName: appName)
+        case .show(let observation):
+            presenter.show(observation: observation)
         case .hide:
             presenter.hide()
         }

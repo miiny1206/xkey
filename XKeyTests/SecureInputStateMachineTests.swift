@@ -245,4 +245,54 @@ final class SecureInputStateMachineTests: XCTestCase {
                                                        isSecureField: false,
                                                        isSyntheticXKeyEvent: false))
     }
+
+    // MARK: - Warning Presentation Policy & Subtitles
+
+    func testShouldPresentWarning_suppressesOnlySameProcessAliveHolderInXKeyIM() {
+        // Same-app leak in XKeyIM: IMKit fallback works silently -> suppress toast.
+        XCTAssertFalse(shouldPresentSecureInputWarning(isXKeyIMFallback: true,
+                                                       holderPID: 1001,
+                                                       frontmostPID: 1001,
+                                                       isHolderAlive: true))
+        // Cross-app live holder in XKeyIM: WindowServer blocks IMKit too -> warn.
+        XCTAssertTrue(shouldPresentSecureInputWarning(isXKeyIMFallback: true,
+                                                      holderPID: 2002,
+                                                      frontmostPID: 1001,
+                                                      isHolderAlive: true))
+        // Dead PID stuck in WindowServer: warn with lock/unlock recovery guidance.
+        XCTAssertTrue(shouldPresentSecureInputWarning(isXKeyIMFallback: true,
+                                                      holderPID: 27853,
+                                                      frontmostPID: 27853,
+                                                      isHolderAlive: false))
+        // Unknown holder PID (-1): warn.
+        XCTAssertTrue(shouldPresentSecureInputWarning(isXKeyIMFallback: true,
+                                                      holderPID: -1,
+                                                      frontmostPID: 1001,
+                                                      isHolderAlive: true))
+        // Non-IMKit host (XKey.app): always warn even on same-app leak.
+        XCTAssertTrue(shouldPresentSecureInputWarning(isXKeyIMFallback: false,
+                                                      holderPID: 1001,
+                                                      frontmostPID: 1001,
+                                                      isHolderAlive: true))
+    }
+
+    func testWarningSubtitle_distinguishesDeadPIDLoginwindowAndLiveApp() {
+        let dead = secureInputWarningSubtitle(appName: "PID 27853",
+                                              holderPID: 27853,
+                                              isHolderAlive: false)
+        XCTAssertTrue(dead.contains("27853"))
+        XCTAssertTrue(dead.contains("Ctrl+Cmd+Q"))
+
+        let lw = secureInputWarningSubtitle(appName: "loginwindow",
+                                            holderPID: 424,
+                                            isHolderAlive: true)
+        XCTAssertTrue(lw.contains("loginwindow"))
+        XCTAssertTrue(lw.contains("Ctrl+Cmd+Q"))
+
+        let app = secureInputWarningSubtitle(appName: "System Settings",
+                                             holderPID: 999,
+                                             isHolderAlive: true)
+        XCTAssertTrue(app.contains("System Settings"))
+        XCTAssertTrue(app.contains("Cmd+Q"))
+    }
 }

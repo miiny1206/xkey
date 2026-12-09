@@ -175,3 +175,36 @@ func shouldBypassIMKitForSecureField(bundleIdentifier: String?,
     }
     return isSecureField
 }
+
+/// Decide whether the Secure Input warning overlay should be shown.
+///
+/// Measured on macOS:
+/// - In XKey.app (`CGEventTap` only), any Secure Input holder blinds the tap → always warn.
+/// - In XKeyIM (`IMKit` fallback), macOS still delivers keystrokes to `IMKInputController`
+///   when the frontmost app itself leaked `EnableSecureEventInput()` (same-process holder),
+///   so typing succeeds silently without a warning. When a *different* or *dead* PID holds
+///   `kCGSSessionSecureInputPID`, macOS blocks both `CGEventTap` and third-party `IMKit`
+///   at the WindowServer level → warn the user with recovery steps.
+func shouldPresentSecureInputWarning(isXKeyIMFallback: Bool,
+                                     holderPID: pid_t,
+                                     frontmostPID: pid_t,
+                                     isHolderAlive: Bool) -> Bool {
+    guard isXKeyIMFallback else { return true }
+    if isHolderAlive && holderPID > 0 && frontmostPID > 0 && holderPID == frontmostPID {
+        return false
+    }
+    return true
+}
+
+/// Actionable warning subtitle describing who holds Secure Input and how to clear it.
+func secureInputWarningSubtitle(appName: String,
+                                holderPID: pid_t,
+                                isHolderAlive: Bool) -> String {
+    if !isHolderAlive && holderPID > 0 {
+        return "PID \(holderPID) đã tắt nhưng macOS vẫn kẹt — nhấn Ctrl+Cmd+Q rồi mở bằng mật khẩu"
+    }
+    if appName.lowercased() == "loginwindow" {
+        return "loginwindow đang giữ Secure Input — nhấn Ctrl+Cmd+Q rồi mở bằng mật khẩu"
+    }
+    return "\(appName) đang chặn XKey xử lý Tiếng Việt — thử thoát \(appName) (Cmd+Q)"
+}
