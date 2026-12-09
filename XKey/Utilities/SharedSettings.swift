@@ -9,10 +9,30 @@
 import Foundation
 import AppKit
 import Darwin
+import Security
 
-/// App Group identifier for sharing data between XKey and XKeyIM
-/// Note: macOS Sequoia+ requires TeamID prefix for native apps distributed outside App Store
-let kXKeyAppGroup = "7E6Z9B4F2H.com.codetay.inputmethod.XKey"
+/// App Group identifier for sharing data between XKey and XKeyIM.
+/// Note: macOS Sequoia+ requires the TeamID prefix to match the signing certificate.
+/// Resolves dynamically from the binary's `com.apple.security.application-groups`
+/// entitlement so locally-signed forks share settings without cross-team container EPERM,
+/// falling back to the upstream identifier for unsigned/test binaries.
+let kXKeyAppGroup: String = {
+    let fallback = "7E6Z9B4F2H.com.codetay.inputmethod.XKey"
+    var code: SecCode?
+    guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return fallback }
+    var staticCode: SecStaticCode?
+    guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return fallback }
+    var info: CFDictionary?
+    guard SecCodeCopySigningInformation(staticCode,
+                                        SecCSFlags(rawValue: kSecCSSigningInformation),
+                                        &info) == errSecSuccess,
+          let dict = info as? [String: Any],
+          let entitlements = dict[kSecCodeInfoEntitlementsDict as String] as? [String: Any],
+          let groups = entitlements["com.apple.security.application-groups"] as? [String],
+          let first = groups.first, !first.isEmpty
+    else { return fallback }
+    return first
+}()
 
 /// Keys for shared settings
 enum SharedSettingsKey: String {
